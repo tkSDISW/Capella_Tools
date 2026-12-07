@@ -14,6 +14,7 @@ import yaml
 from jinja2 import Environment, Template
 import capellambse
 import html
+import json
 import re
 import base64
 
@@ -103,6 +104,18 @@ def yaml_safe(value) -> str:
     return re.sub("[" + chr(13) + chr(10) + chr(9) + "]+", " ", text)
 
 
+def quoted(value) -> str:
+    """A value as a one-line double-quoted YAML scalar, whatever it contains.
+
+    JSON strings are valid YAML with two exceptions handled here: an emoji
+    written as a JSON surrogate pair loads as two broken characters, and
+    PyYAML rejects or folds a few control and separator characters left raw.
+    """
+    text = json.dumps(str(value), ensure_ascii=False)
+    return re.sub("[\x7f-\x9f\u2028\u2029\ufeff]",
+                  lambda m: "\\u%04x" % ord(m.group()), text)
+
+
 def plain_text_of(rich_text) -> str:
     """A readable shall statement from Capella's stored rich text.
 
@@ -166,6 +179,11 @@ def _cardinality_value(obj, attr):
     return card.value if card is not None else None
 
 class CapellaYAMLHandler:
+    #: Optional callable: obj -> {key: {field: value}}, rendered as one compact
+    #: line per key on that object's entry. Set it on an instance. A class
+    #: attribute so a caller can tell whether this version supports it.
+    extras = None
+
     def __init__(self,parser=None):
         self.file_name = None
         self.referenced_objects = []
@@ -243,11 +261,12 @@ model:
     
         lines = []
         if item.get("itemId"):
-            lines.append(f"{indent}teamcenter item id: {item['itemId']}")
+            # Quoted: YAML reads a bare 004254 as an octal number, 2220.
+            lines.append(f"{indent}teamcenter item id: {quoted(item['itemId'])}")
         if item.get("revisionId"):
-            lines.append(f"{indent}teamcenter revision id: {item['revisionId']}")
+            lines.append(f"{indent}teamcenter revision id: {quoted(item['revisionId'])}")
         if item.get("url"):
-            lines.append(f"{indent}teamcenter url: {item['url']}")
+            lines.append(f"{indent}teamcenter url: {quoted(item['url'])}")
     
         return "\n".join(lines)
 
@@ -1120,6 +1139,16 @@ model:
                     self.referenced_objects.append(req)
                     
     def generate_yaml(self, obj):
+        """Render one object, then any `extras` the caller supplies for it."""
+        before = len(self.yaml_content)
+        self._generate_yaml(obj)
+        if self.extras is None or len(self.yaml_content) == before:
+            return
+        for key, fields in (self.extras(obj) or {}).items():
+            body = ", ".join(f"{k}: {quoted(v)}" for k, v in fields.items())
+            self.yaml_content += f"\n      {key}: {{{body}}}\n"
+
+    def _generate_yaml(self, obj):
         
 
         
